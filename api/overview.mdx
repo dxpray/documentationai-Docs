@@ -1,12 +1,13 @@
 ---
 title: Hiros API
-description: Look up LinkedIn profiles and search for candidates from your own systems.
+description: Look up LinkedIn profiles, search for candidates and shortlist them automatically from your own systems.
 ---
 
-The Hiros API lets your own systems, such as your CRM, do two things Hiros does in the app:
+The Hiros API lets your own systems, such as your CRM, do three things Hiros does in the app:
 
 - **Look up profiles.** Send LinkedIn profile URLs and get each person's profile back, from our dataset or fetched live from LinkedIn.
 - **Search for candidates.** Send a vacancy brief and get search terms back. Run the search, as drafted or after editing it, and get pages of candidates, each with how well they meet the brief.
+- **Shortlist candidates automatically.** Send a search and the criteria a candidate must meet. An auto-triage run reads each profile against them in the background, and calls your webhook when the shortlist is ready.
 
 ## Base URL
 
@@ -14,7 +15,7 @@ The Hiros API lets your own systems, such as your CRM, do two things Hiros does 
 https://clients.gethiros.com/api/v1
 ```
 
-Every endpoint takes a JSON body over `POST` and answers in JSON. Send `Content-Type: application/json`, and your API key in the `Authorization` header (see [Authentication](/api/authentication)).
+Every endpoint answers in JSON, and all but `GET /triage/{id}` take a JSON body over `POST`. Send `Content-Type: application/json` with a body, and your API key in the `Authorization` header (see [Authentication](/api/authentication)).
 
 ## Endpoints
 
@@ -24,8 +25,10 @@ Every endpoint takes a JSON body over `POST` and answers in JSON. Send `Content-
 | `POST /profiles/batch` | Up to 100 profiles from the dataset, or 10 live | The same, per profile found |
 | `POST /search-terms` | Search terms drafted from a brief | Free |
 | `POST /searches` | A page of candidates for a search | 1 credit per candidate returned |
+| `POST /triage` | Starts an auto-triage run, which calls your webhook when it ends | 2 credits per person shortlisted, charged when the run ends |
+| `GET /triage/{id}` | An auto-triage run's progress, then its shortlist | Free |
 
-[Quickstart](/api/quickstart) walks through each one.
+[Quickstart](/api/quickstart) walks through the profile and search endpoints, and [Auto-triage](/api/auto-triage) through a run.
 
 ## Dataset or live
 

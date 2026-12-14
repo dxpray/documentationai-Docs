@@ -12,10 +12,12 @@ API requests use the same credits as the Hiros app. They come out of the allowan
 | A profile found in the dataset (`"freshness": "database"`) | 1 credit |
 | A profile fetched live (`"freshness": "live"`) | 2 credits |
 | A candidate returned by `/searches` | 1 credit |
+| A person on an auto-triage shortlist | 2 credits |
 | Drafting search terms with `/search-terms` | Free |
 | A URL that is `not_found`, `invalid` or `failed` | Free |
+| Reading an auto-triage run with `GET /triage/{id}` | Free |
 
-Every response that can cost credits says how many it did in `credits_charged`.
+Every response that can cost credits says how many it did in `credits_charged`. An auto-triage run is charged when it ends, so its webhook event says it instead.
 
 ## Repeats are billed once a day
 
@@ -27,12 +29,17 @@ The same person at the same freshness costs your organisation once a day (UTC), 
 
 A repeat counts as `0` in `credits_charged`.
 
+## Auto-triage is billed per run
+
+An auto-triage run is charged once, when it ends: 2 credits for each person on its shortlist, at most `goal` of them, whether it met its goal or stopped early. The people it read but didn't shortlist aren't billed. Each run is billed for its own shortlist, so the once-a-day rule above doesn't apply to it: a person two runs shortlist is billed by both. See [Auto-triage](/api/auto-triage#credits).
+
 ## The balance is checked first
 
 Before a request reaches our data provider, Hiros checks that the key's owner could pay for all of it:
 
 - **A lookup or batch:** the number of URLs times the price.
 - **A search:** `limit` credits, the price of a full page.
+- **An auto-triage run:** 2 credits times `goal`, the price of a full shortlist. This is checked when the run starts, and the charge is made when it ends.
 
 If they couldn't, the request is refused with `402 insufficient_credits` and nothing is charged. This check counts the whole request even when part of it would be a free repeat, so sending a batch again still needs the balance for all of it.
 

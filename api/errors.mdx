@@ -24,10 +24,14 @@ Branch on `code`, which stays the same. `message` is written for people and may 
 | --- | --- | --- | --- |
 | 400 | `invalid_request` | The body isn't a JSON object, a field is missing or not valid, `linkedin_url` isn't a LinkedIn profile URL, or a `/searches` cursor belongs to another search. The message names each problem | Fix the request |
 | 401 | `unauthorized` | The API key is missing or not valid | See [Authentication](/api/authentication) |
+| 403 | `user_key_required` | `/triage` was sent a key that belongs to your organisation rather than a person | Use a person's key |
+| 403 | `not_enabled` | Auto-triage isn't turned on for your organisation | Ask your Hiros contact to turn it on |
+| 404 | `not_found` | `GET /triage/{id}` has no run with this id that this key can read | Check the id, and that the key belongs to the person who started the run |
 | 402 | `insufficient_credits` | The key's owner doesn't have enough credits for the whole request. Nothing was charged | Add credits, or send a smaller request |
-| 413 | `payload_too_large` | The body is over 64 KB, or 256 KB for `/search-terms` | Send less in one request |
+| 413 | `payload_too_large` | The body is over 64 KB for `/profiles/lookup` and `/profiles/batch`, 128 KB for `/searches`, 160 KB for `/triage`, or 320 KB for `/search-terms` | Send less in one request |
 | 422 | `unprocessable_brief` | `/search-terms` couldn't turn the brief into a search | Say more about the role, where people should be based and the seniority |
-| 422 | `invalid_filters` | `/searches` can't run a filter or the query. The message lists each problem | See [Searching for candidates](/api/searching) |
+| 422 | `invalid_filters` | `/searches` or `/triage` can't run a filter or the query. The message lists each problem | See [Searching for candidates](/api/searching) |
+| 422 | `invalid_criteria` | `/triage` can't use the criteria. The message says why, and names the criterion at fault when there is one | See [Auto-triage](/api/auto-triage#criteria) |
 | 429 | `rate_limited` | Too many requests for now | Retry after the `Retry-After` header's seconds |
 | 500 | `internal_error` | Something went wrong on our side | Retry shortly |
 | 502 | `provider_error` | One of our data or model providers couldn't answer | Retry shortly |
@@ -39,7 +43,7 @@ Branch on `code`, which stays the same. `message` is written for people and may 
 
 ## Rate limits
 
-Each API key has its own per-minute limit for each kind of request: dataset lookups, live lookups, search terms and searches. Over a limit, you get `429` with a `Retry-After` header.
+Each API key has its own per-minute limit for each kind of request: dataset lookups, live lookups, search terms, searches and starting auto-triage runs. Over a limit, you get `429` with a `Retry-After` header.
 
 Live lookups also depend on a data provider with a tight per-minute limit, so they're the most likely to get `429`. Send live URLs in batches of up to 10 rather than one at a time: a batch counts as one request.
 
@@ -52,9 +56,12 @@ Some requests take a while, so allow at least this long before your client gives
 | `/profiles/lookup` and `/profiles/batch` | 2 minutes |
 | `/search-terms` | 3 minutes |
 | `/searches` | 2 minutes |
+| `POST /triage` | 2 minutes |
 
 Most requests answer much sooner. A live lookup takes a few seconds a profile, about 30 seconds for a batch of 10, and drafting search terms usually takes under 10 seconds.
 
 ## Retrying
 
 Retry `429`, `500`, `502` and `503`, waiting longer each time, and at least the `Retry-After` seconds when they're sent. Retries are safe: a profile already billed today isn't billed again (see [API credits](/api/credits)).
+
+`POST /triage` is the exception. An error from it means no run is left going, so it's safe to retry, but if the request timed out or the connection dropped, a run may have started without you getting its `id`, and sending it again starts a second run, billed for its own shortlist. See [Auto-triage](/api/auto-triage#errors).

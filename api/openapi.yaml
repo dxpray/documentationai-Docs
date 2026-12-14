@@ -3,8 +3,9 @@ info:
   title: Hiros API
   version: "1"
   description: >-
-    Look up LinkedIn profiles, and search for candidates from a vacancy brief.
-    Every endpoint takes a JSON body over POST and answers in JSON.
+    Look up LinkedIn profiles, search for candidates from a vacancy brief, and
+    shortlist candidates automatically with auto-triage. Every endpoint answers
+    in JSON, and all but `GET /triage/{id}` take a JSON body over POST.
 servers:
   - url: https://clients.gethiros.com/api/v1
 security:
@@ -14,6 +15,8 @@ tags:
     description: Profiles by LinkedIn URL, from our dataset or fetched live.
   - name: Search
     description: Search terms from a brief, then pages of candidates.
+  - name: Auto-triage
+    description: Runs that search and shortlist candidates in the background, then call your webhook.
 paths:
   /profiles/lookup:
     post:
@@ -366,6 +369,188 @@ paths:
           $ref: "#/components/responses/InternalError"
         "502":
           $ref: "#/components/responses/ProviderError"
+        "503":
+          $ref: "#/components/responses/Maintenance"
+  /triage:
+    post:
+      tags: [Auto-triage]
+      operationId: startTriage
+      summary: Start an auto-triage run
+      description: >-
+        Starts a run that searches with your filters and query, reads each
+        profile against your criteria, and shortlists the people who pass
+        until it has `goal` of them. Answers at once with the run's `id`.
+        When the run ends, a signed `triage.finished` event is sent to
+        `webhook_url`; then read the shortlist with `GET /triage/{id}`.
+        Costs 2 credits per person shortlisted, charged when the run ends,
+        and the key's owner must be able to pay for a full shortlist before
+        it starts. Needs a key that belongs to a person, and auto-triage
+        turned on for your organisation. See Auto-triage for the criteria
+        rules and how to verify the webhook.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TriageRequest"
+            example:
+              filters:
+                - filter_type: REGION
+                  type: in
+                  value: ["London, England, United Kingdom"]
+                - filter_type: YEARS_OF_EXPERIENCE
+                  type: in
+                  value: ["8+"]
+              query: "Senior Manager, Financial Services Risk Consulting (London). Requirements: 8+ years in risk or regulatory consulting, currently Manager or Senior Manager level at a consultancy, strong knowledge of PRA and FCA regulation."
+              criteria:
+                - kind: must
+                  text: Works at a consultancy now
+                  how: "Yes if the current employer is a consulting or advisory firm"
+                - kind: must
+                  text: Has led regulatory change work for banks or insurers
+                - kind: must_not
+                  text: Is a partner or director
+                - kind: nice
+                  text: Holds an ACA or CFA qualification
+              goal: 10
+              webhook_url: https://example.com/hooks/hiros
+              title: "Senior Manager, FS Risk"
+      responses:
+        "202":
+          description: The run was started. Keep its `id`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TriageStarted"
+              example:
+                id: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+                status: queued
+                webhook_secret: whsec_…
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "402":
+          $ref: "#/components/responses/InsufficientCredits"
+        "403":
+          $ref: "#/components/responses/TriageForbidden"
+        "413":
+          $ref: "#/components/responses/PayloadTooLarge"
+        "422":
+          $ref: "#/components/responses/TriageUnprocessable"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "502":
+          $ref: "#/components/responses/ProviderError"
+        "503":
+          $ref: "#/components/responses/Maintenance"
+  /triage/{id}:
+    get:
+      tags: [Auto-triage]
+      operationId: getTriage
+      summary: Read an auto-triage run
+      description: >-
+        Returns a run started with `POST /triage`: its status and counts
+        while it goes, and once it has ended, the shortlist, best first, with
+        each person's profile and the evidence for each criterion. Free. Only
+        a key that belongs to the person who started the run can read it;
+        for any other key, and any other id, the answer is `not_found`.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The `id` that `POST /triage` returned.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        "200":
+          description: The run.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TriageRun"
+              example:
+                id: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+                status: completed
+                stop_reason: goal_met
+                goal: 10
+                criteria:
+                  - id: c1
+                    kind: must
+                    text: Works at a consultancy now
+                    how: "Yes if the current employer is a consulting or advisory firm"
+                  - id: c2
+                    kind: must
+                    text: Has led regulatory change work for banks or insurers
+                    how: null
+                  - id: x1
+                    kind: must_not
+                    text: Is a partner or director
+                    how: null
+                  - id: n1
+                    kind: nice
+                    text: Holds an ACA or CFA qualification
+                    how: null
+                counts:
+                  checked: 214
+                  shortlisted: 10
+                  unconfirmed: 61
+                  ruled_out: 140
+                  could_not_check: 3
+                created_at: "2026-12-14T10:02:11.482+00:00"
+                started_at: "2026-12-14T10:02:14.907+00:00"
+                finished_at: "2026-12-14T10:09:40.123+00:00"
+                shortlist:
+                  - profile:
+                      linkedin_url: https://www.linkedin.com/in/jane-example
+                      full_name: Jane Example
+                      headline: Senior Manager, Financial Services Risk
+                      location: London, England, United Kingdom
+                      current_positions:
+                        - title: Senior Manager, Risk Consulting
+                          company: Example Advisory LLP
+                          company_linkedin_url: https://www.linkedin.com/company/example-advisory
+                          location: London, England, United Kingdom
+                          start_date: "2021-03"
+                          end_date: null
+                          description: Lead regulatory change engagements for UK banks and insurers.
+                      experience:
+                        - title: Senior Manager, Risk Consulting
+                          company: Example Advisory LLP
+                          company_linkedin_url: https://www.linkedin.com/company/example-advisory
+                          location: London, England, United Kingdom
+                          start_date: "2021-03"
+                          end_date: null
+                          description: Lead regulatory change engagements for UK banks and insurers.
+                      education:
+                        - school: University of Example
+                          degree: BSc
+                          field_of_study: Economics
+                      skills: ["Regulatory Compliance", "Operational Resilience"]
+                      source: database
+                      data_as_of: null
+                      match:
+                        matched_on: https://www.linkedin.com/in/jane-example
+                        confidence: null
+                    note: Senior Manager in risk consulting at an advisory firm, leading regulatory change engagements for UK banks and insurers.
+                    evidence:
+                      - criterion_id: c1
+                        quote: Senior Manager, Risk Consulting at Example Advisory LLP
+                        why: Example Advisory LLP is an advisory firm.
+                      - criterion_id: c2
+                        quote: Lead regulatory change engagements for UK banks and insurers.
+                        why: Leads regulatory change work for banks and insurers.
+        "400":
+          $ref: "#/components/responses/InvalidRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "500":
+          $ref: "#/components/responses/InternalError"
         "503":
           $ref: "#/components/responses/Maintenance"
 components:
@@ -729,6 +914,193 @@ components:
           type: string
           enum: [met, partly_met, not_met, unknown]
           description: "`unknown`: the profile doesn't say either way."
+    TriageRequest:
+      type: object
+      required: [filters, query, criteria, goal, webhook_url]
+      properties:
+        filters:
+          type: array
+          minItems: 1
+          maxItems: 15
+          description: Who is eligible, as for `/searches`. Up to 60 values across all filters.
+          items:
+            $ref: "#/components/schemas/Filter"
+        query:
+          type: string
+          minLength: 1
+          maxLength: 2000
+          description: How to rank the eligible people, as for `/searches`.
+        criteria:
+          type: array
+          minItems: 1
+          maxItems: 12
+          description: >-
+            The checks each profile is read against. At least one must be a
+            `must` or a `must_not`; at most 8 can be `must` or `must_not`
+            together, and at most 4 `nice`. No two may say the same thing,
+            where people are based belongs in a `REGION` filter, and none may
+            select people by a protected characteristic.
+          items:
+            $ref: "#/components/schemas/TriageCriterion"
+        goal:
+          type: integer
+          minimum: 1
+          maximum: 100
+          description: How many people to shortlist. The run stops when it has this many.
+        webhook_url:
+          type: string
+          format: uri
+          maxLength: 2048
+          description: >-
+            Where the `triage.finished` event is sent. An `https://` URL on a
+            public domain name: not a bare IP address, `localhost` or any
+            other local or private name.
+        title:
+          type: string
+          maxLength: 200
+          description: The name of the chat the run is saved under in the key owner's Hiros account. Defaults to "Auto-triage (API)".
+    TriageCriterion:
+      type: object
+      required: [kind, text]
+      properties:
+        kind:
+          type: string
+          enum: [must, must_not, nice]
+          description: >-
+            `must`: a person passes only if their profile shows it.
+            `must_not`: a person whose profile shows it is ruled out. `nice`:
+            doesn't decide who passes, but ranks the people who do.
+        text:
+          type: string
+          minLength: 3
+          maxLength: 160
+          description: The check, as a statement about the person.
+        how:
+          type: string
+          minLength: 8
+          maxLength: 160
+          description: What counts as evidence.
+    TriageStarted:
+      type: object
+      required: [id, status, webhook_secret]
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: The run's id. The webhook names the run by it, and `GET /triage/{id}` reads it.
+        status:
+          type: string
+          enum: [queued]
+        webhook_secret:
+          type: string
+          description: >-
+            The secret the run's webhook is signed with. The same for every
+            run this key starts. Keep it as safe as the key.
+    TriageRun:
+      type: object
+      required: [id, status, stop_reason, goal, criteria, counts, created_at, started_at, finished_at, shortlist]
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [queued, running, completed, cancelled, failed]
+        stop_reason:
+          type: [string, "null"]
+          enum: [goal_met, search_exhausted, time_limit, access_lost, disabled, cancelled, failed, null]
+          description: >-
+            Why the run ended, or `null` while it goes. `goal_met`: it
+            shortlisted `goal` people. `search_exhausted`: the search ran out
+            of people first. `time_limit`: it reached the 6-hour limit.
+            `access_lost`: the key's owner can no longer open the run.
+            `disabled`: auto-triage was turned off for the organisation.
+            `cancelled`: it was stopped. `failed`: something went wrong on
+            our side.
+        goal:
+          type: integer
+        criteria:
+          type: array
+          description: >-
+            The criteria sent, each with the `id` the evidence refers to: a
+            `must` is `c1`, `c2` and so on, a `must_not` `x1`, and a `nice`
+            `n1`, numbered in the order sent.
+          items:
+            type: object
+            required: [id, kind, text, how]
+            properties:
+              id:
+                type: string
+              kind:
+                type: string
+                enum: [must, must_not, nice]
+              text:
+                type: string
+              how:
+                type: [string, "null"]
+        counts:
+          type: object
+          description: How many people the run has read, and how many are in each group. They grow while the run goes.
+          required: [checked, shortlisted, unconfirmed, ruled_out, could_not_check]
+          properties:
+            checked:
+              type: integer
+            shortlisted:
+              type: integer
+              description: Their profile shows every `must` and no `must_not`. Once the run has ended, the length of `shortlist`.
+            unconfirmed:
+              type: integer
+              description: Nothing rules them out, but their profile doesn't show every `must`.
+            ruled_out:
+              type: integer
+              description: Their profile shows a `must_not`, or contradicts a `must`.
+            could_not_check:
+              type: integer
+              description: Their profile couldn't be read this time.
+        created_at:
+          type: string
+          format: date-time
+        started_at:
+          type: [string, "null"]
+          format: date-time
+        finished_at:
+          type: [string, "null"]
+          format: date-time
+        shortlist:
+          type: [array, "null"]
+          description: "`null` until the run has ended. Then the shortlisted people, best first, at most `goal` of them."
+          items:
+            $ref: "#/components/schemas/ShortlistedPerson"
+    ShortlistedPerson:
+      type: object
+      required: [profile, note, evidence]
+      properties:
+        profile:
+          description: >-
+            The person's profile, from our dataset, with `data_as_of` and
+            `match.confidence` `null`. `null` in the rare case we no longer
+            hold it.
+          anyOf:
+            - $ref: "#/components/schemas/Profile"
+            - type: "null"
+        note:
+          type: [string, "null"]
+          description: A sentence on why the person fits.
+        evidence:
+          type: array
+          description: The lines of the profile that show the criteria. Only lines found in the profile are included.
+          items:
+            type: object
+            required: [criterion_id, quote, why]
+            properties:
+              criterion_id:
+                type: string
+              quote:
+                type: string
+                description: The line, as it appears in the profile.
+              why:
+                type: string
+                description: Why it meets the criterion.
     Error:
       type: object
       required: [error]
@@ -742,10 +1114,14 @@ components:
               enum:
                 - invalid_request
                 - unauthorized
+                - user_key_required
+                - not_enabled
+                - not_found
                 - insufficient_credits
                 - payload_too_large
                 - unprocessable_brief
                 - invalid_filters
+                - invalid_criteria
                 - rate_limited
                 - internal_error
                 - provider_error
@@ -786,7 +1162,7 @@ components:
               code: insufficient_credits
               message: The key’s owner does not have enough credits for this request.
     PayloadTooLarge:
-      description: "payload_too_large: the body is over 64 KB (256 KB for /search-terms)."
+      description: "payload_too_large: the body is over 64 KB for /profiles/lookup and /profiles/batch, 128 KB for /searches, 160 KB for /triage, or 320 KB for /search-terms."
       content:
         application/json:
           schema:
@@ -840,3 +1216,58 @@ components:
             error:
               code: maintenance
               message: Hiros is down for maintenance. Please retry shortly.
+    TriageForbidden:
+      description: >-
+        user_key_required: the key belongs to the organisation rather than a
+        person, and a run acts as a person. not_enabled: auto-triage isn't
+        turned on for the organisation; ask your Hiros contact.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            user_key_required:
+              summary: Not a person's key
+              value:
+                error:
+                  code: user_key_required
+                  message: An auto-triage run acts as a person in Hiros, so it needs a personal API key. Organisation keys cannot start one.
+            not_enabled:
+              summary: Auto-triage is off
+              value:
+                error:
+                  code: not_enabled
+                  message: Auto-triage is not enabled for this organisation. Contact Hiros.
+    NotFound:
+      description: "not_found: no run with this id that this key can read. The same for a run that doesn't exist and one that isn't yours."
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          example:
+            error:
+              code: not_found
+              message: No auto-triage run with this id was found for this key.
+    TriageUnprocessable:
+      description: >-
+        invalid_filters: a filter or the query cannot be searched; the
+        message names each problem on its own line. invalid_criteria: the
+        criteria break a rule; the message names the criterion at fault, as
+        criteria[i] counting from 0, when there is one.
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+          examples:
+            invalid_criteria:
+              summary: A criterion breaks a rule
+              value:
+                error:
+                  code: invalid_criteria
+                  message: "criteria[1]: where people are based belongs in the REGION filter, not in a criterion."
+            invalid_filters:
+              summary: A filter can't be searched
+              value:
+                error:
+                  code: invalid_filters
+                  message: REGION "Londn" is not in the search dictionary. The closest entries are "London, England, United Kingdom", "London, Ontario, Canada".

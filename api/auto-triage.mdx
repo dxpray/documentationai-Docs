@@ -1,0 +1,307 @@
+---
+title: Auto-triage
+description: Start a run that searches and shortlists candidates in the background, and get a webhook when the shortlist is ready.
+---
+
+An auto-triage run does through the API what Rose's Auto mode does in the app. You send a search and the criteria a candidate must meet. The run searches, reads each profile against your criteria, and keeps the people who pass until it has as many as you asked for.
+
+A run takes minutes rather than seconds, so it goes on in the background:
+
+1. `POST /triage` starts the run and answers at once with its `id`.
+2. When the run ends, Hiros sends a signed `triage.finished` event to your `webhook_url`.
+3. `GET /triage/{id}` returns the shortlist, with each person's profile and the evidence for each criterion.
+
+## Before you start
+
+You need:
+
+- **A key that belongs to a person.** A run acts as the key's owner, as if they had started it in Hiros, and is saved in their account as a chat. A key that belongs to your whole organisation gets `403 user_key_required`.
+- **Auto-triage turned on for your organisation.** Until it is, you get `403 not_enabled`. Ask your Hiros contact to turn it on.
+- **An HTTPS endpoint of your own** for the webhook.
+
+## Start a run
+
+```bash
+curl https://clients.gethiros.com/api/v1/triage \
+  -H "Authorization: Bearer $HIROS_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "filters": [
+      { "filter_type": "REGION", "type": "in", "value": ["London, England, United Kingdom"] },
+      { "filter_type": "YEARS_OF_EXPERIENCE", "type": "in", "value": ["8+"] }
+    ],
+    "query": "Senior Manager, Financial Services Risk Consulting (London)\nRequirements: 8+ years in risk or regulatory consulting, currently Manager or Senior Manager level at a consultancy, strong knowledge of PRA and FCA regulation.",
+    "criteria": [
+      { "kind": "must", "text": "Works at a consultancy now", "how": "Yes if the current employer is a consulting or advisory firm" },
+      { "kind": "must", "text": "Has led regulatory change work for banks or insurers" },
+      { "kind": "must_not", "text": "Is a partner or director" },
+      { "kind": "nice", "text": "Holds an ACA or CFA qualification" }
+    ],
+    "goal": 10,
+    "webhook_url": "https://example.com/hooks/hiros",
+    "title": "Senior Manager, FS Risk"
+  }'
+```
+
+It answers `202 Accepted`:
+
+```json
+{
+  "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+  "status": "queued",
+  "webhook_secret": "whsec_…"
+}
+```
+
+Keep the `id`: the webhook names the run by it, and you read the run with it. `webhook_secret` is what you [verify the webhook](#verify-the-webhook) with. It's the same for every run your key starts, so you can store it once, beside the key, and keep it as safe as the key.
+
+Starting a run usually takes a few seconds, but allow up to 2 minutes before your client gives up.
+
+### The request
+
+| Field | Required | What it holds |
+| --- | --- | --- |
+| `filters` | Yes | Who is eligible, as for `/searches`: up to 15 filters, with up to 60 values across them. Send what `/search-terms` drafted, as it is or edited |
+| `query` | Yes | How to rank the eligible people, as for `/searches`. Up to 2,000 characters |
+| `criteria` | Yes | From 1 to 12 checks each profile is read against. See [Criteria](#criteria) |
+| `goal` | Yes | How many people to shortlist, from 1 to 100. The run stops when it has this many |
+| `webhook_url` | Yes | Where the `triage.finished` event goes. See [The webhook](#the-webhook) |
+| `title` | No | The name of the chat the run is saved under in the key owner's Hiros account, up to 200 characters. Without one, the chat is called "Auto-triage (API)" |
+
+The filters and the query are checked as `/searches` checks them, and refused the same way, with `422 invalid_filters`: see [Searching for candidates](/api/searching). The body can be up to 160 KB.
+
+### Criteria
+
+Each criterion has a `kind`, a `text` and, if you like, a `how`:
+
+| Field | What it holds |
+| --- | --- |
+| `kind` | `must`: a person passes only if their profile shows it. `must_not`: a person whose profile shows it is ruled out. `nice`: doesn't decide who passes, but ranks the people who do |
+| `text` | The check, as a statement about the person, such as "Has led regulatory change work for banks or insurers". From 3 to 160 characters |
+| `how` | Optional. What counts as evidence, such as "Yes if the current employer is a consulting or advisory firm". From 8 to 160 characters |
+
+Write each criterion as you would brief a recruiter: one thing, which a LinkedIn profile could show. The run checks every criterion against the profile alone.
+
+A set of criteria is refused with `422 invalid_criteria` when:
+
+- None of them is a `must` or a `must_not`. Nice-to-haves alone would pass everybody.
+- More than 8 are `must` or `must_not` together, or more than 4 are `nice`.
+- Two say the same thing.
+- A `must` says where people are based while the filters include a `REGION` filter. Location belongs in the filter, which is exact.
+- One selects people by a protected characteristic, such as age, sex, race or religion. Hiros doesn't search on these.
+
+When one criterion is at fault, the message names it by its place in your list, counting from 0, such as `criteria[2]`.
+
+## How a run goes
+
+The run searches with your filters and query, best match first, and reads each profile against your criteria. Each person it reads ends up in one of four groups:
+
+| Group | In `counts` | Meaning |
+| --- | --- | --- |
+| Shortlisted | `shortlisted` | Their profile shows every `must` and no `must_not` |
+| Unconfirmed | `unconfirmed` | Nothing rules them out, but their profile doesn't show every `must` |
+| Ruled out | `ruled_out` | Their profile shows a `must_not`, or contradicts a `must` |
+| Could not check | `could_not_check` | Their profile couldn't be read this time |
+
+Only shortlisted people are returned, and only they are billed. Profiles are read in batches, so if the last batch passes more people than the run needs, only the best `goal` of them make the shortlist.
+
+A run reads about 50 profiles a minute, so how long it takes depends on how many people it has to read to find `goal` who pass. It ends for one of these reasons, given as `stop_reason`:
+
+| `stop_reason` | `status` | Why the run ended |
+| --- | --- | --- |
+| `goal_met` | `completed` | It shortlisted `goal` people |
+| `search_exhausted` | `completed` | The search ran out of people first |
+| `time_limit` | `completed` | It reached the 6-hour limit on a run |
+| `access_lost` | `completed` | The key's owner can no longer open the run, for example because they left your organisation |
+| `disabled` | `completed` | Auto-triage was turned off for your organisation |
+| `cancelled` | `cancelled` | The run was stopped |
+| `failed` | `failed` | Something went wrong on our side |
+
+However a run ends, the people it shortlisted are returned and billed.
+
+## Read a run
+
+```bash
+curl https://clients.gethiros.com/api/v1/triage/7c9e6679-7425-40de-944b-e07fc1f90ae7 \
+  -H "Authorization: Bearer $HIROS_API_KEY"
+```
+
+```json
+{
+  "id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+  "status": "completed",
+  "stop_reason": "goal_met",
+  "goal": 10,
+  "criteria": [
+    { "id": "c1", "kind": "must", "text": "Works at a consultancy now", "how": "Yes if the current employer is a consulting or advisory firm" },
+    { "id": "c2", "kind": "must", "text": "Has led regulatory change work for banks or insurers", "how": null },
+    { "id": "x1", "kind": "must_not", "text": "Is a partner or director", "how": null },
+    { "id": "n1", "kind": "nice", "text": "Holds an ACA or CFA qualification", "how": null }
+  ],
+  "counts": { "checked": 214, "shortlisted": 10, "unconfirmed": 61, "ruled_out": 140, "could_not_check": 3 },
+  "created_at": "2026-12-14T10:02:11.482+00:00",
+  "started_at": "2026-12-14T10:02:14.907+00:00",
+  "finished_at": "2026-12-14T10:09:40.123+00:00",
+  "shortlist": [
+    {
+      "profile": {
+        "linkedin_url": "https://www.linkedin.com/in/jane-example",
+        "full_name": "Jane Example",
+        "headline": "Senior Manager, Financial Services Risk",
+        "source": "database"
+      },
+      "note": "Senior Manager in risk consulting at an advisory firm, leading regulatory change engagements for UK banks and insurers.",
+      "evidence": [
+        {
+          "criterion_id": "c1",
+          "quote": "Senior Manager, Risk Consulting at Example Advisory LLP",
+          "why": "Example Advisory LLP is an advisory firm."
+        },
+        {
+          "criterion_id": "c2",
+          "quote": "Lead regulatory change engagements for UK banks and insurers.",
+          "why": "Leads regulatory change work for banks and insurers."
+        }
+      ]
+    }
+  ]
+}
+```
+
+This shows one of the 10 people, with the profile shortened: it holds the full profile. Reading a run is free.
+
+| Field | What it holds |
+| --- | --- |
+| `id` | The run's id |
+| `status` | `queued`, `running`, `completed`, `cancelled` or `failed` |
+| `stop_reason` | Why the run ended (see [How a run goes](#how-a-run-goes)), or `null` while it's going |
+| `goal` | The `goal` you sent |
+| `criteria` | Your criteria, each with the `id` the evidence refers to. A `must` is `c1`, `c2` and so on, a `must_not` `x1`, `x2`, and a `nice` `n1`, `n2`, numbered in the order you sent them |
+| `counts` | How many people the run has read (`checked`), and how many are in each group. They grow while the run goes |
+| `created_at`, `started_at`, `finished_at` | When the run was created, started and ended, or `null` until then |
+| `shortlist` | `null` until the run has ended. Then the shortlisted people, best first, at most `goal` of them |
+
+Each shortlisted person has:
+
+| Field | What it holds |
+| --- | --- |
+| `profile` | The person's profile, in the [same shape](/api/overview#the-profile) as every other endpoint's, from our dataset. Its `data_as_of` and `match.confidence` are `null`. In the rare case we no longer hold the profile, `null` |
+| `note` | A sentence on why the person fits, or `null` when there's none |
+| `evidence` | The lines of the profile that show the criteria: for each, the `criterion_id`, the `quote` from the profile, and `why` it meets the criterion. Only lines found in the profile are included |
+
+A run can be read only with a key that belongs to the person who started it. Any other key, an id that doesn't exist, and a run started in the Hiros app rather than through the API all get the same `404 not_found`.
+
+## The webhook
+
+When a run ends, Hiros charges for its shortlist, then sends your `webhook_url` a `POST` like this:
+
+```http
+POST /hooks/hiros HTTP/1.1
+Host: example.com
+Content-Type: application/json
+User-Agent: Hiros-Webhooks/1
+Hiros-Event-Id: 7c9e6679-7425-40de-944b-e07fc1f90ae7
+Hiros-Signature: t=1797243021,v1=f99df131ae8ff12e356ba34b083552b14e7c45794a3b2e62a1d1d8b7a8098ed4
+
+{"type":"triage.finished","id":"7c9e6679-7425-40de-944b-e07fc1f90ae7","status":"completed","stop_reason":"goal_met","shortlisted":10,"credits_charged":20,"finished_at":"2026-12-14T10:09:40.123+00:00"}
+```
+
+| Field | What it holds |
+| --- | --- |
+| `type` | Always `triage.finished` |
+| `id` | The run's id |
+| `status` | `completed`, `cancelled` or `failed` |
+| `stop_reason` | Why the run ended |
+| `shortlisted` | How many people are on the shortlist |
+| `credits_charged` | The credits billed for the shortlist. `0` when this event repeats one already sent |
+| `finished_at` | When the run ended |
+
+The event only says that the run has ended. Read the shortlist with `GET /triage/{id}`, which needs your API key, so no candidate's details are ever sent to your URL.
+
+The event arrives up to about a minute after the run ends.
+
+### Answering the webhook
+
+Answer with any `2xx` status within 10 seconds, and do any slow work after you've answered. Hiros doesn't follow redirects, and any other answer, or none, is a failed delivery. A failed delivery is retried after 1, 5, 15, 30 and 90 minutes: six attempts in all, over about 2 hours 20 minutes. If none gets through, the run is still there to read with `GET /triage/{id}`.
+
+The same event can arrive more than once, for example when your answer was lost on its way back. `Hiros-Event-Id` is the run's id, and a run ends only once, so drop an event whose id you've already handled.
+
+### The webhook URL
+
+`webhook_url` must be an `https://` URL on a public domain name, up to 2,048 characters. A bare IP address, `localhost`, or any other local or private name is refused with `400 invalid_request` when you start the run. Before each delivery, Hiros also checks that the name resolves only to public addresses, and doesn't send the event if it doesn't.
+
+### Verify the webhook
+
+Check every event's signature before you act on it. `Hiros-Signature` holds a timestamp, `t`, in Unix seconds, and a signature, `v1`, in hex. To check it:
+
+1. Take the body exactly as it arrived, before any JSON parsing. Most frameworks parse JSON before your code sees it, so keep the raw body for this check.
+2. Compute the HMAC-SHA256 of `t`, a full stop, then the raw body, with your whole `webhook_secret`, `whsec_` included, as the key.
+3. Compare the result with `v1` in constant time.
+4. Refuse the event if `t` is more than 5 minutes from your own clock, so a recorded event can't be replayed later. Each attempt is signed afresh, so `t` is always the attempt's own time.
+
+<CodeGroup>
+```javascript
+import { createHmac, timingSafeEqual } from 'node:crypto'
+
+const TOLERANCE_S = 5 * 60
+
+export function verifyHirosWebhook(rawBody, signatureHeader, secret) {
+  const parts = Object.fromEntries(signatureHeader.split(',').map(part => part.split('=')))
+  const t = Number(parts.t)
+  if (!Number.isInteger(t) || !parts.v1) return false
+  if (Math.abs(Date.now() / 1000 - t) > TOLERANCE_S) return false
+
+  const expected = createHmac('sha256', secret).update(`${t}.${rawBody}`).digest()
+  const given = Buffer.from(parts.v1, 'hex')
+  return given.length === expected.length && timingSafeEqual(given, expected)
+}
+```
+
+```python
+import hashlib
+import hmac
+import time
+
+TOLERANCE_S = 5 * 60
+
+
+def verify_hiros_webhook(raw_body: bytes, signature_header: str, secret: str) -> bool:
+    try:
+        parts = dict(part.split("=", 1) for part in signature_header.split(","))
+        t = int(parts["t"])
+        given = parts["v1"]
+    except (KeyError, ValueError):
+        return False
+    if abs(time.time() - t) > TOLERANCE_S:
+        return False
+    expected = hmac.new(secret.encode(), f"{t}.".encode() + raw_body, hashlib.sha256).hexdigest()
+    return hmac.compare_digest(given, expected)
+```
+</CodeGroup>
+
+## Credits
+
+A run costs 2 credits for each person on its shortlist. It's charged once, when the run ends, however it ends. The people it read but didn't shortlist cost nothing, and neither does reading the run.
+
+Before a run starts, Hiros checks that the key's owner could pay for a full shortlist: 2 credits times `goal`. If they couldn't, the run doesn't start and you get `402 insufficient_credits`. A run that shortlists fewer people than `goal` costs less than that. Each run is billed for its own shortlist, so a person two runs shortlist is billed by both. See [API credits](/api/credits).
+
+## Errors
+
+| Status | `code` | When |
+| --- | --- | --- |
+| 400 | `invalid_request` | A field is missing or not valid, `webhook_url` isn't an `https://` URL on a public domain name, or the id in `GET /triage/{id}` isn't a UUID |
+| 402 | `insufficient_credits` | The key's owner couldn't pay for a full shortlist |
+| 403 | `user_key_required` | The key belongs to your organisation rather than a person |
+| 403 | `not_enabled` | Auto-triage isn't turned on for your organisation |
+| 404 | `not_found` | No run with this id that this key can read |
+| 413 | `payload_too_large` | The body is over 160 KB |
+| 422 | `invalid_filters` | A filter or the query can't be searched |
+| 422 | `invalid_criteria` | The criteria break one of the [rules above](#criteria) |
+| 429 | `rate_limited` | Too many runs started for now. Retry after the `Retry-After` header's seconds |
+| 502 | `provider_error` | A check the run needs couldn't be made just now. Retry shortly |
+
+`500 internal_error` and `503 maintenance` can come from any endpoint: see [Errors and limits](/api/errors).
+
+<Callout kind="alert">
+  When `POST /triage` answers with an error, no run is left going and nothing is charged, so it's safe to send it again. If the request timed out or the connection dropped instead, a run may have started without you getting its `id`, and sending the request again starts a second run, billed for its own shortlist.
+</Callout>

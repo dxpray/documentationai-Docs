@@ -433,6 +433,11 @@
                 "icon": "search"
               },
               {
+                "title": "Auto-triage",
+                "path": "api/auto-triage",
+                "icon": "list-checks"
+              },
+              {
                 "title": "API Credits",
                 "path": "api/credits",
                 "icon": "coins"
